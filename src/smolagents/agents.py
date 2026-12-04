@@ -715,6 +715,7 @@ You have been provided with these additional arguments, that you can access dire
             step_number=self.step_number,
             error=AgentLoopDetectedError(message, self.logger),
             timing=Timing(start_time=time.time(), end_time=time.time()),
+            token_usage=TokenUsage(input_tokens=0, output_tokens=0),
         )
         final_memory_step.observations = message
         self._finalize_step(final_memory_step)

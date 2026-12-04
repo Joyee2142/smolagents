@@ -37,6 +37,7 @@ class FakeLoopToolCallModel(Model):
                     function=ChatMessageToolCallFunction(name="python_interpreter", arguments={"code": "2*3.6452"}),
                 )
             ],
+            token_usage=TokenUsage(input_tokens=100, output_tokens=50),
         )
 
 
@@ -95,6 +96,10 @@ def test_loop_detection_stops_early():
     action_steps = [s for s in agent.memory.steps if isinstance(s, ActionStep)]
     # Should have stopped well before max_steps (3 executed + 1 terminal marker).
     assert len(action_steps) < 20
+
+    # The terminal loop-detected step (token_usage=0) must not poison the whole-run aggregation.
+    assert result.token_usage is not None
+    assert result.token_usage.input_tokens == 300  # 3 executed steps × 100
 
 
 def test_no_progress_detection_disabled_by_default():
