@@ -1,11 +1,23 @@
 import inspect
+import json
 from dataclasses import asdict, dataclass
 from logging import getLogger
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Type
 
 from smolagents.models import ChatMessage, MessageRole, get_dict_from_nested_dataclasses
 from smolagents.monitoring import AgentLogger, LogLevel, Timing, TokenUsage
-from smolagents.utils import AgentError, make_json_serializable
+from smolagents.utils import (
+    AgentError,
+    AgentExecutionError,
+    AgentGenerationError,
+    AgentLoopDetectedError,
+    AgentMaxStepsError,
+    AgentParsingError,
+    AgentToolCallError,
+    AgentToolExecutionError,
+    make_json_serializable,
+)
 
 
 if TYPE_CHECKING:
@@ -19,6 +31,23 @@ __all__ = ["AgentMemory"]
 
 
 logger = getLogger(__name__)
+
+# Maps the serialized error type name (as produced by `AgentError.dict()`) back to its class, so that
+# checkpoints can be deserialized without losing the concrete error type (needed for `isinstance` checks).
+_ERROR_TYPES = {
+    "AgentError": AgentError,
+    "AgentParsingError": AgentParsingError,
+    "AgentExecutionError": AgentExecutionError,
+    "AgentMaxStepsError": AgentMaxStepsError,
+    "AgentToolCallError": AgentToolCallError,
+    "AgentToolExecutionError": AgentToolExecutionError,
+    "AgentGenerationError": AgentGenerationError,
+    "AgentLoopDetectedError": AgentLoopDetectedError,
+}
+
+# `AgentError.__init__` logs via its logger; use a silenced logger when reconstructing from a checkpoint
+# so that loading a checkpoint does not spam the console.
+_NULL_LOGGER = AgentLogger(level=LogLevel.OFF)
 
 
 @dataclass
@@ -275,6 +304,103 @@ class AgentMemory:
         return "\n\n".join(
             [step.code_action for step in self.steps if isinstance(step, ActionStep) and step.code_action is not None]
         )
+
+    def save(self, path: str | Path) -> None:
+        """Persist the memory (system prompt + steps) to a JSON checkpoint file.
+
+        Only the fields needed to resume the conversation are stored (see
+        `_step_to_checkpoint_dict`). `model_input_messages` is intentionally omitted: it is the
+        largest per-step field and is recomputed on the next step anyway. Images are dropped in v1.
+        """
+        data = {
+            "version": 1,
+            "system_prompt": self.system_prompt.system_prompt,
+            "steps": [self._step_to_checkpoint_dict(step) for step in self.steps],
+        }
+        Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: str | Path) -> "AgentMemory":
+        """Restore a memory previously written by `save`."""
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        memory = cls(system_prompt=data["system_prompt"])
+        memory.steps = [cls._step_from_checkpoint_dict(step_dict) for step_dict in data["steps"]]
+        return memory
+
+    @staticmethod
+    def _step_to_checkpoint_dict(step: MemoryStep) -> dict:
+        if isinstance(step, TaskStep):
+            return {"type": "TaskStep", "task": step.task}
+        if isinstance(step, PlanningStep):
+            return {
+                "type": "PlanningStep",
+                "plan": step.plan,
+                "token_usage": (
+                    {"input_tokens": step.token_usage.input_tokens, "output_tokens": step.token_usage.output_tokens}
+                    if step.token_usage
+                    else None
+                ),
+                "timing": {"start_time": step.timing.start_time, "end_time": step.timing.end_time},
+            }
+        if isinstance(step, ActionStep):
+            return {
+                "type": "ActionStep",
+                "step_number": step.step_number,
+                "model_output": step.model_output,
+                "tool_calls": [tc.dict() for tc in step.tool_calls] if step.tool_calls else None,
+                "observations": step.observations,
+                "error": step.error.dict() if step.error else None,
+                "code_action": step.code_action,
+                "token_usage": (
+                    {"input_tokens": step.token_usage.input_tokens, "output_tokens": step.token_usage.output_tokens}
+                    if step.token_usage
+                    else None
+                ),
+                "timing": {"start_time": step.timing.start_time, "end_time": step.timing.end_time},
+            }
+        raise ValueError(f"Cannot checkpoint step of type {type(step).__name__}")
+
+    @staticmethod
+    def _step_from_checkpoint_dict(d: dict) -> MemoryStep:
+        step_type = d["type"]
+        if step_type == "TaskStep":
+            # Images (task_images) are not serialized in v1.
+            return TaskStep(task=d["task"], task_images=None)
+        if step_type == "PlanningStep":
+            return PlanningStep(
+                model_input_messages=[],
+                model_output_message=ChatMessage(role=MessageRole.ASSISTANT, content=d["plan"]),
+                plan=d["plan"],
+                timing=Timing(start_time=d["timing"]["start_time"], end_time=d["timing"]["end_time"]),
+                token_usage=(
+                    TokenUsage(input_tokens=d["token_usage"]["input_tokens"], output_tokens=d["token_usage"]["output_tokens"])
+                    if d["token_usage"]
+                    else None
+                ),
+            )
+        if step_type == "ActionStep":
+            error = None
+            if d["error"]:
+                error_cls = _ERROR_TYPES.get(d["error"].get("type"), AgentError)
+                error = error_cls(d["error"].get("message", ""), _NULL_LOGGER)
+            return ActionStep(
+                step_number=d["step_number"],
+                timing=Timing(start_time=d["timing"]["start_time"], end_time=d["timing"]["end_time"]),
+                model_output=d["model_output"],
+                tool_calls=[
+                    ToolCall(name=tc["function"]["name"], arguments=tc["function"]["arguments"], id=tc["id"])
+                    for tc in (d["tool_calls"] or [])
+                ],
+                observations=d["observations"],
+                error=error,
+                code_action=d["code_action"],
+                token_usage=(
+                    TokenUsage(input_tokens=d["token_usage"]["input_tokens"], output_tokens=d["token_usage"]["output_tokens"])
+                    if d["token_usage"]
+                    else None
+                ),
+            )
+        raise ValueError(f"Unknown step type in checkpoint: {step_type}")
 
 
 class CallbackRegistry:

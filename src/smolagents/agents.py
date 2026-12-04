@@ -83,6 +83,7 @@ from .utils import (
     AgentError,
     AgentExecutionError,
     AgentGenerationError,
+    AgentLoopDetectedError,
     AgentMaxStepsError,
     AgentParsingError,
     AgentToolCallError,
@@ -308,6 +309,9 @@ class MultiStepAgent(ABC):
         provide_run_summary: bool = False,
         final_answer_checks: list[Callable] | None = None,
         return_full_result: bool = False,
+        loop_detection: dict | None = None,
+        force_final_answer_on_max_steps: bool = True,
+        compact_older_than: int | None = None,
         logger: AgentLogger | None = None,
     ):
         self.agent_name = self.__class__.__name__
@@ -334,6 +338,9 @@ class MultiStepAgent(ABC):
         self.provide_run_summary = provide_run_summary
         self.final_answer_checks = final_answer_checks if final_answer_checks is not None else []
         self.return_full_result = return_full_result
+        self.loop_detection = loop_detection
+        self.force_final_answer_on_max_steps = force_final_answer_on_max_steps
+        self.compact_older_than = compact_older_than
         self.instructions = instructions
         self._setup_managed_agents(managed_agents)
         self._setup_tools(tools, add_base_tools)
@@ -442,6 +449,7 @@ class MultiStepAgent(ABC):
         additional_args: dict | None = None,
         max_steps: int | None = None,
         return_full_result: bool | None = None,
+        resume_from: str | Path | None = None,
     ) -> Any | RunResult:
         """
         Run the agent for the given task.
@@ -474,8 +482,11 @@ class MultiStepAgent(ABC):
 You have been provided with these additional arguments, that you can access directly using the keys as variables:
 {str(additional_args)}."""
 
+        if resume_from is not None:
+            self.memory = AgentMemory.load(resume_from)
+
         self.memory.system_prompt = SystemPromptStep(system_prompt=self.system_prompt)
-        if reset:
+        if reset and resume_from is None:
             self.memory.reset()
             self.monitor.reset()
 
@@ -520,8 +531,11 @@ You have been provided with these additional arguments, that you can access dire
             else:
                 token_usage = None
 
-            if self.memory.steps and isinstance(getattr(self.memory.steps[-1], "error", None), AgentMaxStepsError):
+            last_error = getattr(self.memory.steps[-1], "error", None) if self.memory.steps else None
+            if isinstance(last_error, AgentMaxStepsError):
                 state = "max_steps_error"
+            elif isinstance(last_error, AgentLoopDetectedError):
+                state = "loop_detected"
             else:
                 state = "success"
 
@@ -540,11 +554,16 @@ You have been provided with these additional arguments, that you can access dire
     def _run_stream(
         self, task: str, max_steps: int, images: list["PIL.Image.Image"] | None = None
     ) -> Generator[ActionStep | PlanningStep | FinalAnswerStep | ChatMessageStreamDelta]:
-        self.step_number = 1
+        self.step_number = 1 + sum(1 for step in self.memory.steps if isinstance(step, ActionStep))
         returned_final_answer = False
+        stop_reason: str | None = None
         while not returned_final_answer and self.step_number <= max_steps:
             if self.interrupt_switch:
                 raise AgentError("Agent interrupted.", self.logger)
+
+            if self._detect_no_progress():
+                stop_reason = "loop_detected"
+                break
 
             # Run a planning step if scheduled
             if self.planning_interval is not None and (
@@ -603,9 +622,10 @@ You have been provided with these additional arguments, that you can access dire
                 yield action_step
                 self.step_number += 1
 
-        if not returned_final_answer and self.step_number == max_steps + 1:
+        if stop_reason == "loop_detected":
+            final_answer = self._handle_loop_detected(task)
+        elif not returned_final_answer and self.step_number == max_steps + 1:
             final_answer = self._handle_max_steps_reached(task)
-            yield action_step
         final_answer_step = FinalAnswerStep(handle_agent_output_types(final_answer))
         self._finalize_step(final_answer_step)
         yield final_answer_step
@@ -623,18 +643,97 @@ You have been provided with these additional arguments, that you can access dire
         self.step_callbacks.callback(memory_step, agent=self)
 
     def _handle_max_steps_reached(self, task: str) -> Any:
-        action_step_start_time = time.time()
-        final_answer = self.provide_final_answer(task)
+        if self.force_final_answer_on_max_steps:
+            chat_message = self.provide_final_answer(task)
+            content, token_usage = chat_message.content, chat_message.token_usage
+        else:
+            content = (
+                "Reached max steps without completing the task. "
+                f"Partial result:\n{self._collect_partial_result()}"
+            )
+            token_usage = TokenUsage(input_tokens=0, output_tokens=0)
         final_memory_step = ActionStep(
             step_number=self.step_number,
             error=AgentMaxStepsError("Reached max steps.", self.logger),
-            timing=Timing(start_time=action_step_start_time, end_time=time.time()),
-            token_usage=final_answer.token_usage,
+            timing=Timing(start_time=time.time(), end_time=time.time()),
+            token_usage=token_usage,
         )
-        final_memory_step.action_output = final_answer.content
+        final_memory_step.action_output = content
         self._finalize_step(final_memory_step)
         self.memory.steps.append(final_memory_step)
-        return final_answer.content
+        return content
+
+    @staticmethod
+    def _all_same(values, non_null: bool = False) -> bool:
+        values = list(values)
+        if non_null and any(v in (None, "", [], ()) for v in values):
+            return False
+        return all(v == values[0] for v in values)
+
+    @staticmethod
+    def _tool_call_signature(step: ActionStep):
+        if not step.tool_calls:
+            return None
+        return tuple((tc.name, str(tc.arguments)) for tc in step.tool_calls)
+
+    @staticmethod
+    def _error_signature(step: ActionStep):
+        if step.error is None:
+            return None
+        return (step.error.__class__.__name__, str(step.error))
+
+    def _detect_no_progress(self) -> bool:
+        config = self.loop_detection
+        if not config:
+            return False
+        max_identical = config.get("max_identical_steps", 4)
+        min_steps = config.get("min_steps_to_check", 3)
+        # Only scan the tail of memory so the check stays O(1) per step, even across resumed runs.
+        recent: list[ActionStep] = []
+        for step in reversed(self.memory.steps):
+            if isinstance(step, ActionStep):
+                recent.append(step)
+                if len(recent) == max_identical:
+                    break
+        recent.reverse()
+        if len(recent) < min_steps:
+            return False
+        return (
+            self._all_same([self._tool_call_signature(s) for s in recent], non_null=True)
+            or self._all_same([s.observations for s in recent], non_null=True)
+            or self._all_same([self._error_signature(s) for s in recent], non_null=True)
+        )
+
+    def _handle_loop_detected(self, task: str) -> str:
+        max_identical = (self.loop_detection or {}).get("max_identical_steps", 4)
+        message = (
+            "Agent stopped early: no progress detected "
+            f"(the last {max_identical} steps repeated the same action, observation, or error). "
+            "Task was not completed."
+        )
+        final_memory_step = ActionStep(
+            step_number=self.step_number,
+            error=AgentLoopDetectedError(message, self.logger),
+            timing=Timing(start_time=time.time(), end_time=time.time()),
+        )
+        final_memory_step.observations = message
+        self._finalize_step(final_memory_step)
+        self.memory.steps.append(final_memory_step)
+        return message
+
+    def _collect_partial_result(self) -> str:
+        if isinstance(self, CodeAgent):
+            return self.memory.return_full_code()
+        observations = [
+            step.observations
+            for step in self.memory.steps
+            if isinstance(step, ActionStep) and step.observations
+        ]
+        return "\n".join(observations) or "No partial result available."
+
+    def save_checkpoint(self, path: str | Path) -> None:
+        """Persist the current agent memory to a JSON checkpoint for later resume via `run(resume_from=...)`."""
+        self.memory.save(path)
 
     def _generate_planning_step(
         self, task, is_first_step: bool, step: int
@@ -758,15 +857,28 @@ You have been provided with these additional arguments, that you can access dire
     def write_memory_to_messages(
         self,
         summary_mode: bool = False,
+        compact_older_than: int | None = None,
     ) -> list[ChatMessage]:
         """
         Reads past llm_outputs, actions, and observations or errors from the memory into a series of messages
         that can be used as input to the LLM. Adds a number of keywords (such as PLAN, error, etc) to help
         the LLM.
+
+        If `compact_older_than` is set (or the agent's `compact_older_than` attribute is set), ActionSteps that
+        are older than that many steps are written in summary mode: their verbose model output is dropped, while
+        their tool calls, observations and errors are kept. This bounds the context size for long-running agents.
         """
+        if compact_older_than is None:
+            compact_older_than = getattr(self, "compact_older_than", None)
         messages = self.memory.system_prompt.to_messages(summary_mode=summary_mode)
-        for memory_step in self.memory.steps:
-            messages.extend(memory_step.to_messages(summary_mode=summary_mode))
+        total_steps = len(self.memory.steps)
+        for index, memory_step in enumerate(self.memory.steps):
+            is_old = (
+                compact_older_than is not None
+                and isinstance(memory_step, ActionStep)
+                and (total_steps - 1 - index) >= compact_older_than
+            )
+            messages.extend(memory_step.to_messages(summary_mode=summary_mode or is_old))
         return messages
 
     def _step_stream(

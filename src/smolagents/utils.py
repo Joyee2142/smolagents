@@ -119,6 +119,12 @@ class AgentMaxStepsError(AgentError):
     pass
 
 
+class AgentLoopDetectedError(AgentError):
+    """Exception raised when the agent is stuck repeating the same action/observation/error without progress."""
+
+    pass
+
+
 class AgentToolCallError(AgentExecutionError):
     """Exception raised for errors when incorrect arguments are passed to the tool"""
 
