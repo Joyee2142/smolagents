@@ -273,3 +273,67 @@ def test_compaction_preserves_task_correctness():
 
     # The answer is only correct if the observations from compacted steps survived.
     assert output == "Paris has 2.1 million people"
+
+
+class LongTaskCompactionModel(Model):
+    """15-step task (14 fact-gathering + 1 final answer) whose answer needs facts from early, middle and late steps.
+
+    Each of the first 14 steps emits verbose reasoning (droppable under compaction) and calls `search`. The
+    final answer is "OK" only if the observations from steps 1, 5, 10 and 14 all survive in the (compacted)
+    history — so this proves compaction preserves early facts deep inside the window, not just recent ones.
+    """
+
+    NUM_FACT_STEPS = 14
+    NEEDED = (1, 5, 10, 14)
+
+    def __init__(self):
+        self.calls = 0
+
+    def generate(self, messages, tools_to_call_from=None, stop_sequences=None):
+        self.calls += 1
+        context = str(messages)
+        if self.calls <= self.NUM_FACT_STEPS:
+            i = self.calls
+            return ChatMessage(
+                role=MessageRole.ASSISTANT,
+                content=f"Thought: I need fact number {i}. Let me search for it.",
+                tool_calls=[
+                    ChatMessageToolCall(
+                        id=f"c{i}",
+                        type="function",
+                        function=ChatMessageToolCallFunction(name="search", arguments={"query": f"key_{i}"}),
+                    )
+                ],
+            )
+        missing = [f"value_{i}" for i in self.NEEDED if f"value_{i}" not in context]
+        answer = "OK" if not missing else f"ERROR: missing {missing}"
+        return ChatMessage(
+            role=MessageRole.ASSISTANT,
+            content="",
+            tool_calls=[
+                ChatMessageToolCall(
+                    id="cfinal",
+                    type="function",
+                    function=ChatMessageToolCallFunction(name="final_answer", arguments={"answer": answer}),
+                )
+            ],
+        )
+
+
+def test_compaction_preserves_correctness_long_task():
+    @tool
+    def search(query: str) -> str:
+        """Return the value for a key of the form key_<n>.
+
+        Args:
+            query: The key to look up.
+        """
+        return "value_" + query.split("_")[1]
+
+    # Control: no compaction — trivially correct.
+    baseline = ToolCallingAgent(tools=[search], model=LongTaskCompactionModel(), max_steps=20)
+    # Aggressive compaction: only the last 2 steps keep their reasoning; the other 12 keep facts only.
+    compact = ToolCallingAgent(tools=[search], model=LongTaskCompactionModel(), max_steps=20, compact_older_than=2)
+
+    assert baseline.run("Gather facts 1 through 14 and report.") == "OK"
+    assert compact.run("Gather facts 1 through 14 and report.") == "OK"
