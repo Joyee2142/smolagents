@@ -687,7 +687,6 @@ You have been provided with these additional arguments, that you can access dire
         if not config:
             return False
         max_identical = config.get("max_identical_steps", 4)
-        min_steps = config.get("min_steps_to_check", 3)
         # Only scan the tail of memory, bounded by `max_identical` steps, so the check is O(k) per
         # step (k = window size, independent of total history length), even across resumed runs.
         recent: list[ActionStep] = []
@@ -697,7 +696,8 @@ You have been provided with these additional arguments, that you can access dire
                 if len(recent) == max_identical:
                     break
         recent.reverse()
-        if len(recent) < min_steps:
+        # Require a full window of `max_identical` steps so the parameter means exactly what it says.
+        if len(recent) < max_identical:
             return False
         return (
             self._all_same([self._tool_call_signature(s) for s in recent], non_null=True)

@@ -88,19 +88,20 @@ def test_loop_detection_stops_early():
         tools=[PythonInterpreterTool()],
         model=FakeLoopToolCallModel(),
         max_steps=20,
-        loop_detection={"max_identical_steps": 4, "min_steps_to_check": 3},
+        loop_detection={"max_identical_steps": 4},
     )
     result = agent.run("keep doing the same thing", return_full_result=True)
 
     assert result.state == "loop_detected"
 
     action_steps = [s for s in agent.memory.steps if isinstance(s, ActionStep)]
-    # Should have stopped well before max_steps (3 executed + 1 terminal marker).
-    assert len(action_steps) < 20
+    # max_identical_steps=4 means it stops only after exactly 4 identical steps:
+    # 4 executed steps + 1 terminal marker, well before max_steps=20.
+    assert len(action_steps) == 5
 
     # The terminal loop-detected step (token_usage=0) must not poison the whole-run aggregation.
     assert result.token_usage is not None
-    assert result.token_usage.input_tokens == 300  # 3 executed steps × 100
+    assert result.token_usage.input_tokens == 400  # 4 executed steps × 100
 
 
 def test_no_progress_detection_disabled_by_default():

@@ -115,7 +115,7 @@ def run_case(model_factory, task: str, optimized: bool, max_steps: int) -> RunMe
     kwargs = dict(max_steps=max_steps, verbosity_level=LogLevel.OFF)
     if optimized:
         kwargs.update(
-            loop_detection={"max_identical_steps": 4, "min_steps_to_check": 3},
+            loop_detection={"max_identical_steps": 4},
             force_final_answer_on_max_steps=False,
             compact_older_than=5,
         )
