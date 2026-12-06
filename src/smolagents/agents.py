@@ -688,7 +688,8 @@ You have been provided with these additional arguments, that you can access dire
             return False
         max_identical = config.get("max_identical_steps", 4)
         min_steps = config.get("min_steps_to_check", 3)
-        # Only scan the tail of memory so the check stays O(1) per step, even across resumed runs.
+        # Only scan the tail of memory, bounded by `max_identical` steps, so the check is O(k) per
+        # step (k = window size, independent of total history length), even across resumed runs.
         recent: list[ActionStep] = []
         for step in reversed(self.memory.steps):
             if isinstance(step, ActionStep):
