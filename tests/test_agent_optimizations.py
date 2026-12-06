@@ -20,6 +20,7 @@ from smolagents.models import (
     Model,
 )
 from smolagents.monitoring import AgentLogger, LogLevel, Timing, TokenUsage
+from smolagents.tools import tool
 from smolagents.utils import AgentMaxStepsError
 
 
@@ -201,3 +202,74 @@ def test_resume_continues_step_number(tmp_path):
     # No collision with the pre-existing steps 1..3; the new step continues from 4.
     assert step_numbers == sorted(step_numbers)
     assert step_numbers[-1] >= 4
+
+
+class CompactionCorrectnessModel(Model):
+    """Multi-step model whose final answer depends on facts (observations) that compaction must preserve.
+
+    Steps 1-2 emit verbose reasoning (which compaction is allowed to drop) and call `search`; the final
+    answer is only correct if BOTH observations ("Paris" and "2.1 million") are still present in the
+    (possibly compacted) message history.
+    """
+
+    def __init__(self):
+        self.calls = 0
+
+    def generate(self, messages, tools_to_call_from=None, stop_sequences=None):
+        self.calls += 1
+        context = str(messages)
+        if self.calls == 1:
+            return ChatMessage(
+                role=MessageRole.ASSISTANT,
+                content="Thought: I first need the capital of France. Let me search for it.",
+                tool_calls=[
+                    ChatMessageToolCall(
+                        id="c1",
+                        type="function",
+                        function=ChatMessageToolCallFunction(name="search", arguments={"query": "capital of France"}),
+                    )
+                ],
+            )
+        if self.calls == 2:
+            return ChatMessage(
+                role=MessageRole.ASSISTANT,
+                content="Thought: Now I need its population. Let me search again.",
+                tool_calls=[
+                    ChatMessageToolCall(
+                        id="c2",
+                        type="function",
+                        function=ChatMessageToolCallFunction(name="search", arguments={"query": "population of Paris"}),
+                    )
+                ],
+            )
+        # Final answer depends on the two observations surviving the compacted history.
+        answer = "Paris has 2.1 million people" if ("Paris" in context and "2.1 million" in context) else "ERROR: missing context"
+        return ChatMessage(
+            role=MessageRole.ASSISTANT,
+            content="",
+            tool_calls=[
+                ChatMessageToolCall(
+                    id="c3",
+                    type="function",
+                    function=ChatMessageToolCallFunction(name="final_answer", arguments={"answer": answer}),
+                )
+            ],
+        )
+
+
+def test_compaction_preserves_task_correctness():
+    @tool
+    def search(query: str) -> str:
+        """Return a fact about the given query.
+
+        Args:
+            query: The search query.
+        """
+        return {"capital of France": "Paris", "population of Paris": "2.1 million"}.get(query, "unknown")
+
+    # Aggressive compaction: only the most recent step keeps its reasoning; older steps keep facts only.
+    agent = ToolCallingAgent(tools=[search], model=CompactionCorrectnessModel(), max_steps=10, compact_older_than=1)
+    output = agent.run("Tell me the capital of France and its population.")
+
+    # The answer is only correct if the observations from compacted steps survived.
+    assert output == "Paris has 2.1 million people"

@@ -74,6 +74,12 @@ def main() -> None:
     print(f"compacted context : {compact_tokens} tokens across {len(compact)} messages")
     print(f"saved             : {saved} tokens ({saved / full_tokens * 100:.1f}%)")
 
+    # Correctness check: compaction must not drop any fact (observation) from the history.
+    compact_text = "\n".join(text_of(message) for message in compact)
+    facts = [step.observations for step in agent.memory.steps if isinstance(step, ActionStep) and step.observations]
+    missing = [fact for fact in facts if fact not in compact_text]
+    print(f"fact preservation : {'OK — all observations present in compacted context' if not missing else 'MISSING: ' + str(missing)}")
+
 
 if __name__ == "__main__":
     main()
