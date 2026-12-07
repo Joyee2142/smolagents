@@ -687,8 +687,8 @@ You have been provided with these additional arguments, that you can access dire
         if not config:
             return False
         max_identical = config.get("max_identical_steps", 4)
-        # Only scan the tail of memory, bounded by `max_identical` steps, so the check is O(k) per
-        # step (k = window size, independent of total history length), even across resumed runs.
+        # 只反向扫描记忆尾部，且最多取 `max_identical` 步，因此每步检查是 O(k)
+        # （k 为窗口大小，与总历史长度无关），即使跨 run 续跑也如此。
         recent: list[ActionStep] = []
         for step in reversed(self.memory.steps):
             if isinstance(step, ActionStep):
@@ -696,7 +696,7 @@ You have been provided with these additional arguments, that you can access dire
                 if len(recent) == max_identical:
                     break
         recent.reverse()
-        # Require a full window of `max_identical` steps so the parameter means exactly what it says.
+        # 必须凑满 `max_identical` 步的完整窗口才判定，让参数语义名副其实。
         if len(recent) < max_identical:
             return False
         return (
@@ -734,7 +734,7 @@ You have been provided with these additional arguments, that you can access dire
         return "\n".join(observations) or "No partial result available."
 
     def save_checkpoint(self, path: str | Path) -> None:
-        """Persist the current agent memory to a JSON checkpoint for later resume via `run(resume_from=...)`."""
+        """把当前 Agent 记忆持久化为 JSON checkpoint，之后可通过 `run(resume_from=...)` 续跑。"""
         self.memory.save(path)
 
     def _generate_planning_step(
@@ -862,13 +862,12 @@ You have been provided with these additional arguments, that you can access dire
         compact_older_than: int | None = None,
     ) -> list[ChatMessage]:
         """
-        Reads past llm_outputs, actions, and observations or errors from the memory into a series of messages
-        that can be used as input to the LLM. Adds a number of keywords (such as PLAN, error, etc) to help
-        the LLM.
+        把记忆里过去的模型输出、动作、观察结果或错误整理成一串消息，作为 LLM 的输入；
+        并加上 PLAN、error 等关键词帮助 LLM 理解。
 
-        If `compact_older_than` is set (or the agent's `compact_older_than` attribute is set), ActionSteps that
-        are older than that many steps are written in summary mode: their verbose model output is dropped, while
-        their tool calls, observations and errors are kept. This bounds the context size for long-running agents.
+        如果设置了 `compact_older_than`（或 Agent 的 `compact_older_than` 属性），超过该步数的 ActionStep
+        会以摘要模式写入：丢掉冗长的模型输出（思考），但保留工具调用、观察结果和错误，
+        从而为长任务约束上下文长度。
         """
         if compact_older_than is None:
             compact_older_than = getattr(self, "compact_older_than", None)

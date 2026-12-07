@@ -120,7 +120,7 @@ class AgentMaxStepsError(AgentError):
 
 
 class AgentLoopDetectedError(AgentError):
-    """Exception raised when the agent is stuck repeating the same action/observation/error without progress."""
+    """当 Agent 陷入重复执行同一动作/观察/错误、没有进展时抛出的异常。"""
 
     pass
 

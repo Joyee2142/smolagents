@@ -32,8 +32,8 @@ __all__ = ["AgentMemory"]
 
 logger = getLogger(__name__)
 
-# Maps the serialized error type name (as produced by `AgentError.dict()`) back to its class, so that
-# checkpoints can be deserialized without losing the concrete error type (needed for `isinstance` checks).
+# 把序列化后的错误类型名（由 `AgentError.dict()` 产生）映射回对应的类，
+# 这样从 checkpoint 反序列化时不会丢失具体的错误类型（`isinstance` 判断需要它）。
 _ERROR_TYPES = {
     "AgentError": AgentError,
     "AgentParsingError": AgentParsingError,
@@ -45,8 +45,8 @@ _ERROR_TYPES = {
     "AgentLoopDetectedError": AgentLoopDetectedError,
 }
 
-# `AgentError.__init__` logs via its logger; use a silenced logger when reconstructing from a checkpoint
-# so that loading a checkpoint does not spam the console.
+# `AgentError.__init__` 会通过 logger 打印日志；从 checkpoint 重建时用静默 logger，
+# 避免加载 checkpoint 时刷屏。
 _NULL_LOGGER = AgentLogger(level=LogLevel.OFF)
 
 
@@ -306,11 +306,10 @@ class AgentMemory:
         )
 
     def save(self, path: str | Path) -> None:
-        """Persist the memory (system prompt + steps) to a JSON checkpoint file.
+        """把记忆（system prompt + steps）持久化为 JSON checkpoint 文件。
 
-        Only the fields needed to resume the conversation are stored (see
-        `_step_to_checkpoint_dict`). `model_input_messages` is intentionally omitted: it is the
-        largest per-step field and is recomputed on the next step anyway. Images are dropped in v1.
+        只存储续跑所需的字段（见 `_step_to_checkpoint_dict`）。刻意省略 `model_input_messages`：
+        它是每步最大的字段，而且下一步本来就会重新生成。v1 版本暂不序列化图片。
         """
         data = {
             "version": 1,
@@ -321,7 +320,7 @@ class AgentMemory:
 
     @classmethod
     def load(cls, path: str | Path) -> "AgentMemory":
-        """Restore a memory previously written by `save`."""
+        """恢复由 `save` 写入的记忆。"""
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         memory = cls(system_prompt=data["system_prompt"])
         memory.steps = [cls._step_from_checkpoint_dict(step_dict) for step_dict in data["steps"]]
@@ -364,7 +363,7 @@ class AgentMemory:
     def _step_from_checkpoint_dict(d: dict) -> MemoryStep:
         step_type = d["type"]
         if step_type == "TaskStep":
-            # Images (task_images) are not serialized in v1.
+            # 图片（task_images）在 v1 版本暂不序列化。
             return TaskStep(task=d["task"], task_images=None)
         if step_type == "PlanningStep":
             return PlanningStep(
