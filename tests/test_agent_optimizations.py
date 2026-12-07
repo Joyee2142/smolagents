@@ -1,13 +1,13 @@
 # coding=utf-8
-"""Tests for the loop-termination and persistent-memory optimizations.
+"""循环终止与持久化记忆优化的测试。
 
-These tests cover the changes introduced on the `feat/loop-termination-and-memory` branch:
+这些测试覆盖 `feat/loop-termination-and-memory` 分支引入的改动：
 
-1. No-progress detection (loop circuit breaker).
-2. Configurable `force_final_answer_on_max_steps` (avoid a wasted LLM call + preserve token stats).
-3. Checkpoint / resume (AgentMemory.save / load) with error-type and metric preservation.
-4. Memory compaction in `write_memory_to_messages`.
-5. `step_number` continuation after resume.
+1. 无进展检测（循环断路器）。
+2. 可配置的 `force_final_answer_on_max_steps`（避免无谓的 LLM 调用 + 保住 token 统计）。
+3. Checkpoint / resume（AgentMemory.save / load），保留错误类型和指标。
+4. `write_memory_to_messages` 里的记忆压缩。
+5. resume 后 `step_number` 的续接。
 """
 from smolagents.agents import CodeAgent, ToolCallingAgent
 from smolagents.default_tools import PythonInterpreterTool
@@ -25,7 +25,7 @@ from smolagents.utils import AgentMaxStepsError
 
 
 class FakeLoopToolCallModel(Model):
-    """Always emits the same tool call, so the agent loops until the circuit breaker fires."""
+    """永远发出同一个工具调用，让 Agent 一直循环，直到断路器触发。"""
 
     def generate(self, messages, tools_to_call_from=None, stop_sequences=None):
         return ChatMessage(
@@ -43,7 +43,7 @@ class FakeLoopToolCallModel(Model):
 
 
 class FakeFinalAnswerModel(Model):
-    """Emits a final answer immediately."""
+    """立即给出最终答案。"""
 
     def generate(self, messages, tools_to_call_from=None, stop_sequences=None):
         return ChatMessage(
@@ -60,7 +60,7 @@ class FakeFinalAnswerModel(Model):
 
 
 class FakeCodeModelNoAnswer(Model):
-    """Never calls final_answer; counts how many times the model is actually invoked."""
+    """从不调用 final_answer；并统计模型实际被调用了多少次。"""
 
     def __init__(self):
         self.generate_calls = 0
@@ -95,20 +95,20 @@ def test_loop_detection_stops_early():
     assert result.state == "loop_detected"
 
     action_steps = [s for s in agent.memory.steps if isinstance(s, ActionStep)]
-    # max_identical_steps=4 means it stops only after exactly 4 identical steps:
-    # 4 executed steps + 1 terminal marker, well before max_steps=20.
+    # max_identical_steps=4 表示恰好连续 4 个相同步骤才停：
+    # 4 个执行步骤 + 1 个终结标记，远早于 max_steps=20。
     assert len(action_steps) == 5
 
-    # The terminal loop-detected step (token_usage=0) must not poison the whole-run aggregation.
+    # 循环检测的终结步骤（token_usage=0）不能污染整轮的聚合。
     assert result.token_usage is not None
-    assert result.token_usage.input_tokens == 400  # 4 executed steps × 100
+    assert result.token_usage.input_tokens == 400  # 4 个执行步骤 × 100
 
 
 def test_no_progress_detection_disabled_by_default():
     agent = ToolCallingAgent(tools=[PythonInterpreterTool()], model=FakeLoopToolCallModel(), max_steps=3)
     result = agent.run("keep doing the same thing", return_full_result=True)
 
-    # Without loop_detection, the agent runs until max_steps and is marked max_steps_error.
+    # 不开 loop_detection 时，Agent 会跑到 max_steps 并标记为 max_steps_error。
     assert result.state == "max_steps_error"
 
 
@@ -118,10 +118,10 @@ def test_no_force_final_answer_on_max_steps():
 
     result = agent.run("compute something", return_full_result=True)
 
-    # Only the 2 action steps call the model; no extra provide_final_answer call is made.
+    # 只有 2 个动作步骤调用了模型；没有额外的 provide_final_answer 调用。
     assert model.generate_calls == 2
     assert result.state == "max_steps_error"
-    # token_usage=0 on the terminal step must NOT poison the whole-run aggregation.
+    # 终结步骤的 token_usage=0 不能污染整轮聚合。
     assert result.token_usage is not None
     assert result.token_usage.input_tokens == 20
     assert "Partial result" in result.output
@@ -151,15 +151,15 @@ def test_checkpoint_roundtrip_preserves_error_and_metrics(tmp_path):
     assert restored.system_prompt.system_prompt == "test prompt"
 
     restored_step = restored.steps[1]
-    # The concrete error type survives the round-trip (fixes the isinstance regression).
+    # 具体的错误类型往返后仍然保留（修复 isinstance 失效的问题）。
     assert isinstance(restored_step.error, AgentMaxStepsError)
     assert str(restored_step.error) == "Reached max steps."
-    # Metrics are preserved (fixes token_usage / timing loss).
+    # 指标被保留（修复 token_usage / timing 丢失的问题）。
     assert restored_step.token_usage.input_tokens == 10
     assert restored_step.token_usage.output_tokens == 5
     assert restored_step.timing.start_time == 0.5
     assert restored_step.timing.end_time == 1.5
-    # Tool calls survive.
+    # 工具调用被保留。
     assert restored_step.tool_calls[0].name == "search"
     assert restored_step.tool_calls[0].id == "call_1"
 
@@ -186,7 +186,7 @@ def test_memory_compaction_reduces_context():
 
 
 def test_resume_continues_step_number(tmp_path):
-    # Simulate a prior partial run: a memory with 3 action steps, saved as a checkpoint.
+    # 模拟之前的一次部分运行：一个含 3 个动作步骤的记忆，已存成 checkpoint。
     memory = AgentMemory(system_prompt="")
     memory.steps.append(TaskStep(task="do it"))
     for i in range(3):
@@ -200,17 +200,16 @@ def test_resume_continues_step_number(tmp_path):
     action_steps = [s for s in agent.memory.steps if isinstance(s, ActionStep)]
     step_numbers = [s.step_number for s in action_steps]
 
-    # No collision with the pre-existing steps 1..3; the new step continues from 4.
+    # 与已有步骤 1..3 不冲突；新步骤从 4 继续。
     assert step_numbers == sorted(step_numbers)
     assert step_numbers[-1] >= 4
 
 
 class CompactionCorrectnessModel(Model):
-    """Multi-step model whose final answer depends on facts (observations) that compaction must preserve.
+    """最终答案依赖"事实"（observation）的多步模型，这些事实必须被压缩保留下来。
 
-    Steps 1-2 emit verbose reasoning (which compaction is allowed to drop) and call `search`; the final
-    answer is only correct if BOTH observations ("Paris" and "2.1 million") are still present in the
-    (possibly compacted) message history.
+    第 1-2 步输出冗长思考（压缩允许丢掉）并调用 `search`；只有当两个 observation
+    （"Paris" 和 "2.1 million"）都还在（可能被压缩过的）消息历史里时，最终答案才正确。
     """
 
     def __init__(self):
@@ -243,7 +242,7 @@ class CompactionCorrectnessModel(Model):
                     )
                 ],
             )
-        # Final answer depends on the two observations surviving the compacted history.
+        # 最终答案取决于这两个 observation 是否在压缩后的历史中存活。
         answer = "Paris has 2.1 million people" if ("Paris" in context and "2.1 million" in context) else "ERROR: missing context"
         return ChatMessage(
             role=MessageRole.ASSISTANT,
@@ -261,27 +260,27 @@ class CompactionCorrectnessModel(Model):
 def test_compaction_preserves_task_correctness():
     @tool
     def search(query: str) -> str:
-        """Return a fact about the given query.
+        """返回关于给定查询的事实。
 
         Args:
-            query: The search query.
+            query: 搜索查询。
         """
         return {"capital of France": "Paris", "population of Paris": "2.1 million"}.get(query, "unknown")
 
-    # Aggressive compaction: only the most recent step keeps its reasoning; older steps keep facts only.
+    # 激进压缩：只保留最近一步的思考，更早的步骤只保留事实。
     agent = ToolCallingAgent(tools=[search], model=CompactionCorrectnessModel(), max_steps=10, compact_older_than=1)
     output = agent.run("Tell me the capital of France and its population.")
 
-    # The answer is only correct if the observations from compacted steps survived.
+    # 只有当被压缩步骤的 observation 存活时，答案才正确。
     assert output == "Paris has 2.1 million people"
 
 
 class LongTaskCompactionModel(Model):
-    """15-step task (14 fact-gathering + 1 final answer) whose answer needs facts from early, middle and late steps.
+    """15 步任务（14 个信息采集 + 1 个最终答案），其答案需要来自早期、中期和后期步骤的事实。
 
-    Each of the first 14 steps emits verbose reasoning (droppable under compaction) and calls `search`. The
-    final answer is "OK" only if the observations from steps 1, 5, 10 and 14 all survive in the (compacted)
-    history — so this proves compaction preserves early facts deep inside the window, not just recent ones.
+    前 14 步每一步都输出冗长思考（压缩可丢弃）并调用 `search`；只有当第 1、5、10、14 步的 observation
+    都还存活在（压缩后的）历史里时，最终答案才是 "OK" —— 以此证明压缩能保留窗口深处靠前的早期事实，
+    而不只是最近的事实。
     """
 
     NUM_FACT_STEPS = 14
@@ -324,16 +323,16 @@ class LongTaskCompactionModel(Model):
 def test_compaction_preserves_correctness_long_task():
     @tool
     def search(query: str) -> str:
-        """Return the value for a key of the form key_<n>.
+        """返回 key_<n> 形式键对应的值。
 
         Args:
-            query: The key to look up.
+            query: 要查找的键。
         """
         return "value_" + query.split("_")[1]
 
-    # Control: no compaction — trivially correct.
+    # 对照组：不压缩——显然正确。
     baseline = ToolCallingAgent(tools=[search], model=LongTaskCompactionModel(), max_steps=20)
-    # Aggressive compaction: only the last 2 steps keep their reasoning; the other 12 keep facts only.
+    # 激进压缩：只保留最近 2 步的思考，其余 12 步只保留事实。
     compact = ToolCallingAgent(tools=[search], model=LongTaskCompactionModel(), max_steps=20, compact_older_than=2)
 
     assert baseline.run("Gather facts 1 through 14 and report.") == "OK"

@@ -8,6 +8,9 @@ data
 outputs
 data/
 
+# Benchmark outputs (generated, not committed)
+benchmarks/*.csv
+
 # Apple
 .DS_Store
 

@@ -1,30 +1,28 @@
 # coding=utf-8
-"""Before/after benchmark for the loop-termination and persistent-memory optimizations.
+"""循环终止与持久化记忆优化的 before/after 基准。
 
-This script compares a "baseline" agent (upstream defaults) against an "optimized" agent
-(the `feat/loop-termination-and-memory` branch) on a fixed set of tasks, and reports:
+在固定任务集上，对比「baseline」（上游默认配置）与「optimized」（feat/loop-termination-and-memory 分支）
+两种 Agent，并报告：
 
     - `state`          : success | max_steps_error | loop_detected
-    - `steps`          : number of action steps taken
-    - `model_calls`    : number of LLM `generate` invocations (the dominant cost driver)
-    - `tokens`         : aggregated input/output tokens (from RunResult)
-    - `wall_time`      : seconds
+    - `steps`          : 执行的动作步数
+    - `model_calls`    : LLM `generate` 调用次数（主要成本来源）
+    - `tokens`         : 累计输入/输出 token（来自 RunResult）
+    - `wall_time`      : 秒
 
-Two modes:
+两种模式：
 
-    Deterministic (default) — scripted fake models, zero API cost, fully reproducible:
+    确定性（默认）——脚本化的假模型，零 API 成本、完全可复现：
         python benchmarks/eval_loop.py
 
-    Real model (optional) — requires an API key in your environment (e.g. OPENAI_API_KEY):
+    真实模型（可选）——需要环境里有 API key（如 OPENAI_API_KEY）：
         python benchmarks/eval_loop.py --model "openai/gpt-4o-mini"
 
-The three deterministic scenarios each isolate one optimization:
+三个确定性场景各自隔离一个优化点：
 
-    1. happy_path     — finishes normally; proves the optimizations do not regress.
-    2. infinite_loop  — repeats the same tool call forever; shows the loop circuit breaker
-                        stopping early (loop_detected) instead of burning to max_steps.
-    3. never_answers  — makes progress but never answers; shows `force_final_answer_on_max_steps=False`
-                        avoiding the extra wasted LLM call at the deadline.
+    1. happy_path     ——正常完成；证明这些优化不会造成回归。
+    2. infinite_loop  ——永远重复同一个工具调用；展示循环断路器提前停止（loop_detected），而不是烧到 max_steps。
+    3. never_answers  ——有进展但从不作答；展示 `force_final_answer_on_max_steps=False` 省掉到点时那一次无谓的 LLM 调用。
 """
 from __future__ import annotations
 
@@ -47,7 +45,7 @@ from smolagents.models import (
 from smolagents.monitoring import LogLevel, TokenUsage
 
 MAX_STEPS = 10
-TOKENS_PER_CALL = TokenUsage(input_tokens=100, output_tokens=50)  # fixed cost proxy per model call
+TOKENS_PER_CALL = TokenUsage(input_tokens=100, output_tokens=50)  # 每次模型调用的固定成本代理值
 
 
 def _tool_call(name: str, arguments: dict, call_id: str) -> ChatMessageToolCall:
@@ -59,7 +57,7 @@ def _tool_call(name: str, arguments: dict, call_id: str) -> ChatMessageToolCall:
 
 
 class ScriptedToolCallModel(Model):
-    """Plays back a script of tool calls (one per `generate`), then always answers `final_answer`."""
+    """按脚本逐个回放工具调用（每次 `generate` 一个），之后一直回答 `final_answer`。"""
 
     def __init__(self, script: list[ChatMessageToolCall], final_answer: str = "done"):
         self.script = list(script)
@@ -83,7 +81,7 @@ class ScriptedToolCallModel(Model):
 
 
 class LoopingToolCallModel(Model):
-    """Always returns the same tool call; never answers. The agent loops forever."""
+    """永远返回同一个工具调用、从不作答，让 Agent 一直死循环。"""
 
     def __init__(self, tool_call: ChatMessageToolCall):
         self.tool_call = tool_call
@@ -110,7 +108,7 @@ class RunMetrics:
 
 
 def run_case(model_factory, task: str, optimized: bool, max_steps: int) -> RunMetrics:
-    """Run one scenario with a fresh model and either the baseline or optimized agent config."""
+    """用全新模型跑一个场景，分别套用 baseline 或 optimized 两种 Agent 配置。"""
     model = model_factory()
     kwargs = dict(max_steps=max_steps, verbosity_level=LogLevel.OFF)
     if optimized:
@@ -138,7 +136,7 @@ def run_case(model_factory, task: str, optimized: bool, max_steps: int) -> RunMe
 
 
 def deterministic_scenarios(max_steps: int) -> list[tuple[str, str, callable]]:
-    """Return (name, task, model_factory) triples for the deterministic benchmark."""
+    """返回确定性基准的 (名称, 任务, 模型工厂) 三元组。"""
 
     def happy_path():
         script = [
@@ -151,7 +149,7 @@ def deterministic_scenarios(max_steps: int) -> list[tuple[str, str, callable]]:
         return LoopingToolCallModel(_tool_call("python_interpreter", {"code": "2 * 3"}, "c_loop"))
 
     def never_answers():
-        # Different arguments each step, so loop detection does NOT fire; it just never answers.
+        # 每一步参数都不同，因此循环检测不会触发；它只是从不作答。
         script = [_tool_call("python_interpreter", {"code": f"{i} + 1"}, f"c{i}") for i in range(max_steps)]
         return ScriptedToolCallModel(script)
 
@@ -191,7 +189,7 @@ def write_csv(rows: list[dict], path: Path) -> None:
 
 
 def real_scenarios() -> list[tuple[str, str]]:
-    """A small set of real multi-step tasks used when `--model` is provided."""
+    """提供 `--model` 时使用的一小组真实多步任务。"""
     return [
         ("real_math", "What is (1234 * 5678) divided by 2? Use a calculator tool step by step."),
         ("real_search", "Look up the current value of pi to 3 decimal places."),

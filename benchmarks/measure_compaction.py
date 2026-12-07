@@ -1,9 +1,8 @@
 # coding=utf-8
-"""Measure the context-size reduction from memory compaction.
+"""测量记忆压缩带来的上下文缩减。
 
-Simulates a long-running agent whose per-step reasoning is verbose, then measures how
-`write_memory_to_messages(compact_older_than=N)` reduces the number of tokens fed back
-into the model. Token counts use tiktoken's `cl100k_base` encoding as a model-agnostic proxy.
+模拟一个每一步都输出冗长"思考"的长任务 Agent，测量 `write_memory_to_messages(compact_older_than=N)`
+能把喂回模型的 token 减少多少。token 数用 tiktoken 的 `cl100k_base` 编码估算（作为与具体模型无关的代理）。
 
     python benchmarks/measure_compaction.py
 """
@@ -74,7 +73,7 @@ def main() -> None:
     print(f"compacted context : {compact_tokens} tokens across {len(compact)} messages")
     print(f"saved             : {saved} tokens ({saved / full_tokens * 100:.1f}%)")
 
-    # Correctness check: compaction must not drop any fact (observation) from the history.
+    # 正确性检查：压缩后不能丢掉历史中的任何"事实"（observation）。
     compact_text = "\n".join(text_of(message) for message in compact)
     facts = [step.observations for step in agent.memory.steps if isinstance(step, ActionStep) and step.observations]
     missing = [fact for fact in facts if fact not in compact_text]
