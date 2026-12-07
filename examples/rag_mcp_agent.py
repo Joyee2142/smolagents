@@ -29,6 +29,9 @@ from smolagents.models import LiteLLMModel
 # ===== 配置区（按需修改）=====
 RAG_DIR = r"D:\rag-knowledge-base-qa"           # RAG 项目根目录
 SERVER_SCRIPT = "rag_mcp_server.py"             # MCP server 入口脚本
+# RAG 的依赖（chromadb / sentence-transformers / jieba / mcp 等）装在 conda 环境里，
+# 所以 MCP server 必须用那个环境的 python 启动，否则子进程一 import 就报缺包。
+RAG_PYTHON = r"D:\conda_envs\rag-knowledgebase\python.exe"
 MODEL_ID = os.environ.get("SMOLAGENTS_MODEL_ID", "deepseek/deepseek-chat")  # 改成你实际用的模型
 # ============================
 
@@ -36,11 +39,10 @@ MODEL_ID = os.environ.get("SMOLAGENTS_MODEL_ID", "deepseek/deepseek-chat")  # �
 def build_rag_tool_collection() -> ToolCollection:
     """启动 RAG 的 MCP server（stdio 子进程），返回一个工具集合。
 
-    用 sys.executable 让 server 跑在「当前这个 Python 环境」里；
-    如果你的 RAG 依赖装在别的 venv，就把 command 改成那个 venv 的 python 路径。
+    用 RAG_PYTHON（conda 环境的 python）启动 server，因为 RAG 的依赖装在那个环境里。
     """
     server_parameters = StdioServerParameters(
-        command=sys.executable,
+        command=RAG_PYTHON,
         args=[SERVER_SCRIPT],
         cwd=RAG_DIR,
         env={**os.environ},
