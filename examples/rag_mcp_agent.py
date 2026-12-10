@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import sys
 
+from dotenv import load_dotenv
 from mcp import StdioServerParameters
 from smolagents import CodeAgent, ToolCollection
 from smolagents.models import LiteLLMModel
@@ -34,6 +35,9 @@ SERVER_SCRIPT = "rag_mcp_server.py"             # MCP server 入口脚本
 RAG_PYTHON = r"D:\conda_envs\rag-knowledgebase\python.exe"
 MODEL_ID = os.environ.get("SMOLAGENTS_MODEL_ID", "deepseek/deepseek-chat")  # 改成你实际用的模型
 # ============================
+
+# 复用 RAG 项目 .env 里的 DEEPSEEK_API_KEY，这样 smolagents 的 Agent 模型（DeepSeek）无需再单独配 key
+load_dotenv(os.path.join(RAG_DIR, ".env"))
 
 
 def build_rag_tool_collection() -> ToolCollection:
