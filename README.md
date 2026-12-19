@@ -2,8 +2,6 @@
 
 > 基于 [HuggingFace smolagents](https://github.com/huggingface/smolagents) 的个人 fork，专注于 **Agent 循环层**的工程化优化，并把自建的企业 RAG 知识库通过 MCP 协议接入为 Agent 工具。
 
-## 一句话
-
 复现并优化 smolagents 的 ReAct 循环层（终止条件 / 状态持久化 / 记忆压缩），并通过 MCP 把 RAG 知识库接入 Agent，打通「检索 — 推理 — 兜底」的完整链路。
 
 ## 核心优化
