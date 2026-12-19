@@ -2,7 +2,7 @@
 
 > 基于 [HuggingFace smolagents](https://github.com/huggingface/smolagents) 的个人 fork，专注于 **Agent 循环层**的工程化优化，并把自建的企业 RAG 知识库通过 MCP 协议接入为 Agent 工具。
 
-复现并优化 smolagents 的 ReAct 循环层（终止条件 / 状态持久化 / 记忆压缩），并通过 MCP 把 RAG 知识库接入 Agent，打通「检索 — 推理 — 兜底」的完整链路。
+复现并优化 smolagents 的 ReAct 循环层（终止条件 / 状态持久化 / 记忆压缩），并通过 MCP 把 RAG 知识库接入 Agent，打通检索 — 推理 — 兜底的完整链路。
 
 ## 核心优化
 
@@ -13,8 +13,6 @@
 | **记忆压缩** | 长任务下旧步骤仅保留观察/错误/工具调用等「事实」、丢弃冗长思考 | 30 步长对话 **省 24.5% token**（15 步正确性对照不丢正确性） |
 | **缺陷修复** | 定位并修复主循环在 max_steps 处把最后一步重复 yield 的 bug | 流式步数统计不再错乱 |
 | **MCP 集成** | 自建 RAG（BM25 + 向量 + RRF 混合检索 + rerank）通过 MCP stdio 接入为 Agent 工具 | 端到端真实查询跑通，Agent 自动检索并输出带引用答案 |
-
-> 详细说明、代码位置、面试映射见 [`docs/优化说明.md`](docs/优化说明.md)。
 
 ## 量化基准
 
